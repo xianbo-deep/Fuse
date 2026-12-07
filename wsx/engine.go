@@ -3,7 +3,6 @@ package wsx
 import (
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/xianbo-deep/Fuse/core"
@@ -12,7 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Option 模式，用于用户进行链式自定义配置
+// Option 模式，函数式选项模式，用于用户进行链式自定义配置
 type Option func(*Config)
 
 // Config Websocket模块的配置。
@@ -23,6 +22,7 @@ type Config struct {
 	WaitTimeout        time.Duration // 服务端等待的超时时间
 	ClientWriteTimeout time.Duration // 客户端写的超时时间
 	AllowedOrigins     []string      // 允许跨域的域名列表
+	Hub                *Hub          // 全局共享的 Hub
 }
 
 // WithPingInterval 设置 Ping 的间隔。
@@ -50,6 +50,13 @@ func WithClientWriteTimeout(d time.Duration) Option {
 func WithAllowedOrigins(origins []string) Option {
 	return func(c *Config) {
 		c.AllowedOrigins = origins
+	}
+}
+
+// WithHub 设置全局共享的 Hub
+func WithHub(h *Hub) Option {
+	return func(c *Config) {
+		c.Hub = h
 	}
 }
 
@@ -115,85 +122,18 @@ func Upgrade(wshandlerFunc WsHandlerFunc, opts ...Option) core.HandlerFunc {
 			return c.Fail(core.CodeInternal, err.Error())
 		}
 
-		// 用于监听客户端是否断连
-		done := make(chan struct{}, 1)
+		// 创建 client
+		client := NewClient(conn, cfg.Hub, cfg)
 
-		// 锁
-		mu := &sync.Mutex{}
-
-		var once sync.Once
-
-		// 写泵通道
-		writeChan := make(chan []byte, 256)
-
-		// 获取泵对象
-		pump := NewPump(conn, done, writeChan, mu, cfg)
-
-		// 起一个协程 开启写泵
-		go pump.WritePump()
-
-		// 设置读取超时
-		e := conn.SetReadDeadline(time.Now().Add(cfg.WaitTimeout))
-		if e != nil {
-			return c.Fail(core.CodeBadRequest, e.Error())
+		if cfg.Hub != nil {
+			cfg.Hub.register(client)
 		}
 
-		// 检测逻辑
-		conn.SetPongHandler(func(pong string) error {
-			// 重新设置超时时间
-			return conn.SetReadDeadline(time.Now().Add(cfg.WaitTimeout))
-		})
+		// 写泵
+		go client.WritePump()
 
-		defer func() {
-			once.Do(func() {
-				select {
-				case <-done:
-				default:
-					close(done)
-				}
-				close(writeChan)
-				conn.Close()
-			})
-		}()
-		// 开启一个协程跑心跳检测
-		go func() {
-			// 创建定时器
-			ticker := time.NewTicker(cfg.PingInterval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				// 监听管道判断业务是否结束
-				case <-done:
-					return
-				// 执行心跳检测
-				case <-ticker.C:
-					// 设置超时时间 防止协程卡死造成内存泄漏 需要加锁
-					mu.Lock()
-					err = conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(cfg.WaitTimeout))
-					mu.Unlock()
-					if err != nil {
-						conn.Close()
-						return
-					}
-				}
-			}
-		}()
-
-		for {
-			conn.SetReadDeadline(time.Now().Add(cfg.WaitTimeout))
-
-			msgType, data, err := conn.ReadMessage()
-			if err != nil {
-				break
-			}
-			wsctx := NewWsContext(c, conn, msgType, data, writeChan)
-
-			// 执行业务函数
-			if err = wshandlerFunc(wsctx); err != nil {
-				break
-			}
-		}
+		// 读泵
+		client.ReadPump(ctx, wshandlerFunc)
 
 		return c.Success(nil)
 	}

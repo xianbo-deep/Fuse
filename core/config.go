@@ -9,6 +9,8 @@ type Config struct {
 	Port                string        // 服务监听的端口
 	MuxHandShakeTimeout time.Duration // 协议分发器配置
 	Mode                string        // 运行模式
+
+	DisableDefaultMiddleware bool
 }
 
 func DefaultConfig() *Config {

@@ -110,7 +110,9 @@ func Default(cfg ...*core.Config) *Fuse {
 	f := New(cfg...)
 	f.Register("http", httpx.NewDriver(httpx.New(), httpx.DefaultConfig()), false)
 	f.Register("grpc", grpcx.NewDriver(grpcx.New(), grpcx.DefaultConfig()), false)
-	f.Use(middleware.Defaults()...)
+	if !f.config.DisableDefaultMiddleware {
+		f.Use(middleware.Defaults()...)
+	}
 	return f
 }
 
