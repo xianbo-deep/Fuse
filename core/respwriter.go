@@ -91,3 +91,8 @@ func (w *ResponseWriterWrapper) Written() bool { return w.written }
 
 // Size 返回写入的响应体的字节数。
 func (w *ResponseWriterWrapper) Size() int { return w.size }
+
+// Unwrap 返回底层Writer。
+func (w *ResponseWriterWrapper) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}

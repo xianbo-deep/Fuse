@@ -2,7 +2,8 @@ package ssex
 
 import (
 	"errors"
-	"net/http"
+	"log"
+	"sync"
 	"time"
 
 	"github.com/xianbo-deep/Fuse/core"
@@ -19,13 +20,22 @@ func WithPingInterval(d time.Duration) Option {
 	}
 }
 
+// WithWriteTimeout 设置写超时。
+func WithWriteTimeout(d time.Duration) Option {
+	return func(c *Config) {
+		c.WriteTimeout = d
+	}
+}
+
 type Config struct {
 	PingInterval time.Duration // Ping 的时间间隔
+	WriteTimeout time.Duration //写超时
 }
 
 func DefaultConfig() Config {
 	return Config{
 		PingInterval: 10 * time.Second,
+		WriteTimeout: 10 * time.Second,
 	}
 }
 
@@ -45,21 +55,39 @@ func Upgrade(sseHandler SSEHandlerFunc, opts ...Option) core.HandlerFunc {
 			return c.Fail(core.CodeBadRequest, "can not upgrade to sse without http request")
 		}
 
-		// 设置SSE响应头
-		ctx.SetSSEHeader()
-		ctx.Status(http.StatusOK)
-		ctx.Writer.Flush()
-
 		// 初始化stream实例
 		stream := NewStream(ctx, cfg)
 
-		// 启动守护进程 监听客户端是否断连
-		go stream.startHeartPingPong()
+		// 管理心跳协程生命周期
+		var wg sync.WaitGroup
+
+		defer func() {
+			stream.Close()
+			wg.Wait()
+		}()
+
+		// 设置SSE响应头
+		ctx.SetSSEHeader()
+
+		// 初始响应也使用统一的写入逻辑
+		if err := stream.write(nil); err != nil {
+			return core.Result{}
+		}
+
+		// 启动心跳
+		if cfg.PingInterval > 0 {
+			wg.Add(1)
+
+			go func() {
+				defer wg.Done()
+				stream.startHeartBeat()
+			}()
+		}
 
 		// 执行业务逻辑
 		if err := sseHandler(ctx, stream); err != nil {
-			if !errors.Is(err, errClosed) {
-				c.FailWithError(err)
+			if !errors.Is(err, ErrStreamClosed) && !errors.Is(err, ErrInvalidEventName) {
+				log.Printf("sse handler err: %v", err)
 			}
 		}
 
