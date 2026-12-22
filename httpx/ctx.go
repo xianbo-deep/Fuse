@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 var validate = validator.New()
 
 // Ctx
+// 通过维护 params requestMethod requestPath 等字段 防止框架重复申请内存导致性能下降
 type Ctx struct {
 	ctx context.Context
 
@@ -39,11 +41,21 @@ type Ctx struct {
 	handlers []core.HandlerFunc
 	index    int
 
+	params map[string]string
+
 	// 错误
 	errs []error
 
 	// 查询缓存
 	queryCache url.Values
+
+	// 键值
+	requestMethod  string
+	requestPath    string
+	hasRequestMeta bool
+
+	// 协议
+	requestProtocol string
 }
 
 // 实现core.Ctx接口
@@ -65,9 +77,20 @@ func (c *Ctx) Set(key string, value any) {
 }
 
 func (c *Ctx) Get(key string) (any, bool) {
-	v, ok := c.values[key]
-
-	return v, ok
+	if value, ok := c.values[key]; ok {
+		return value, true
+	}
+	if c.hasRequestMeta {
+		switch key {
+		case core.CtxKeyMethod:
+			return c.requestMethod, true
+		case core.CtxKeyPath:
+			return c.requestPath, true
+		case core.CtxKeyProtocol:
+			return c.requestProtocol, true
+		}
+	}
+	return nil, false
 }
 
 func (c *Ctx) Next() core.Result {
@@ -92,13 +115,22 @@ func (c *Ctx) Abort() {
 
 func (c *Ctx) Copy() core.Ctx {
 	cp := &Ctx{
-		ctx:      c.ctx,
-		Writer:   c.Writer,
-		Request:  c.Request,
-		aborted:  c.aborted,
-		handlers: c.handlers,
-		index:    c.index,
-		values:   make(map[string]any),
+		ctx:            c.ctx,
+		Request:        c.Request,
+		aborted:        c.aborted,
+		handlers:       c.handlers,
+		hasRequestMeta: c.hasRequestMeta,
+		requestMethod:  c.requestMethod,
+		requestPath:    c.requestPath,
+		index:          c.index,
+		params:         maps.Clone(c.params),
+		values:         make(map[string]any),
+	}
+
+	if c.Writer != nil {
+		snapshot := *c.Writer
+		snapshot.ResponseWriter = nil // 清空底层Writer
+		cp.Writer = &snapshot
 	}
 
 	// 拷贝哈希表
@@ -145,12 +177,18 @@ func NewCtx(ctx context.Context, engine *Engine) *Ctx {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &Ctx{ctx: ctx, values: make(map[string]any), handlers: make([]core.HandlerFunc, 0, 64), engine: engine}
+	return &Ctx{
+		ctx:    ctx,
+		values: make(map[string]any),
+		engine: engine,
+		params: make(map[string]string),
+		Writer: core.NewResponseWriter(nil),
+	}
 }
 
 // 设置状态码
 func (c *Ctx) Status(code int) {
-	if c.Writer == nil {
+	if c.Writer == nil || c.Writer.ResponseWriter == nil {
 		return
 	}
 	if !c.Writer.Written() {
@@ -368,12 +406,7 @@ func setField(fieldVal reflect.Value, valStr string, fieldName string) error {
 
 // 获取路径参数
 func (c *Ctx) Param(key string) string {
-	val, ok := c.Get("param-" + key)
-	if !ok {
-		return ""
-
-	}
-	return val.(string)
+	return c.params[key]
 }
 
 // 获取查询参数
@@ -424,16 +457,19 @@ func (c *Ctx) reset() {
 	c.index = -1
 	c.aborted = false
 	c.Request = nil
-	c.Writer = nil
-
+	c.hasRequestMeta = false
+	c.handlers = nil
+	c.requestMethod = ""
+	c.requestPath = ""
 	// 清空数据但保留底层容量
 	clear(c.values)
 	clear(c.queryCache)
 	clear(c.errs)
-	clear(c.handlers)
+	clear(c.params)
 
-	c.handlers = c.handlers[:0]
 	c.errs = c.errs[:0]
+
+	c.Writer.Reset(nil)
 }
 
 // 设置SSE响应头

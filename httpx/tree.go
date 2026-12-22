@@ -24,6 +24,8 @@ type node struct {
 	children []*node
 	// nodeType 当前节点类型
 	nodeType uint8
+	// handlers 处理函数
+	handlers HandlerChain
 }
 
 // insert 根据请求路由往树中插入节点，实行递归插入。
@@ -38,9 +40,10 @@ type node struct {
 //   - pattern: 模式串 挂载的路由
 //   - isDynamic: 未匹配的剩余路径是否有动态节点
 //   - insertPath: 当前层需要进行插入的路径
-func (n *node) insert(path string, pattern string) error {
+func (n *node) insert(path string, pattern string, handlers HandlerChain) error {
 	if len(path) == 0 {
 		n.pattern = pattern
+		n.handlers = handlers
 		return nil
 	}
 
@@ -97,7 +100,7 @@ func (n *node) insert(path string, pattern string) error {
 			}
 			n.children = append(n.children, matchChild)
 		}
-		return matchChild.insert(path[len(insertPath):], pattern)
+		return matchChild.insert(path[len(insertPath):], pattern, handlers)
 	}
 
 	if n.nodeType != normal || n.path == "" {
@@ -109,14 +112,14 @@ func (n *node) insert(path string, pattern string) error {
 			}
 		}
 		if matchChild != nil {
-			return matchChild.insert(path, pattern)
+			return matchChild.insert(path, pattern, handlers)
 		} else {
 			child := &node{
 				path:     insertPath,
 				nodeType: normal,
 			}
 			n.children = append(n.children, child)
-			return child.insert(path[len(insertPath):], pattern)
+			return child.insert(path[len(insertPath):], pattern, handlers)
 		}
 	}
 
@@ -130,6 +133,7 @@ func (n *node) insert(path string, pattern string) error {
 			children: n.children,
 			nodeType: n.nodeType,
 			pattern:  n.pattern,
+			handlers: n.handlers,
 		}
 
 		// 更新公共前缀
@@ -137,6 +141,7 @@ func (n *node) insert(path string, pattern string) error {
 		n.children = []*node{child}
 		n.pattern = ""
 		n.nodeType = normal
+		n.handlers = nil
 
 	}
 
@@ -159,7 +164,7 @@ func (n *node) insert(path string, pattern string) error {
 		// 找到了具有公共前缀的子节点
 		if matchChild != nil {
 			// 递归插入
-			return matchChild.insert(path[i:], pattern)
+			return matchChild.insert(path[i:], pattern, handlers)
 		} else {
 			child := &node{
 				path:     searchPath,
@@ -167,15 +172,16 @@ func (n *node) insert(path string, pattern string) error {
 			}
 			n.children = append(n.children, child)
 
-			return child.insert(path[len(insertPath):], pattern)
+			return child.insert(path[len(insertPath):], pattern, handlers)
 		}
 
 	} else {
 		if len(insertPath) < len(path) {
-			return n.insert(path[len(insertPath):], pattern)
+			return n.insert(path[len(insertPath):], pattern, handlers)
 		} else {
 			// 路径匹配完毕
 			n.pattern = pattern
+			n.handlers = handlers
 		}
 	}
 	return nil

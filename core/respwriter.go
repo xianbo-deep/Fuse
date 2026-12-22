@@ -96,3 +96,11 @@ func (w *ResponseWriterWrapper) Size() int { return w.size }
 func (w *ResponseWriterWrapper) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
+
+// Reset 重置Writer。
+func (w *ResponseWriterWrapper) Reset(writer http.ResponseWriter) {
+	*w = ResponseWriterWrapper{
+		ResponseWriter: writer,
+		status:         http.StatusOK,
+	}
+}

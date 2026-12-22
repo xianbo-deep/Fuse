@@ -20,13 +20,11 @@ type HandlerChain []core.HandlerFunc
 // [Router] 根据模式串和请求方法在它维护的哈希表中找到最终的函数执行链。
 type Router struct {
 	routes map[string]*node
-
-	handlers map[string]HandlerChain
 }
 
 // NewRouter 初始化一个新的路由管理器。
 func NewRouter() *Router {
-	return &Router{routes: make(map[string]*node), handlers: make(map[string]HandlerChain)}
+	return &Router{routes: make(map[string]*node)}
 }
 
 // Add 根据请求方法和路由创建节点，并存储执行链。
@@ -36,43 +34,23 @@ func (r *Router) Add(method, pattern string, handler HandlerChain) {
 		r.routes[method] = &node{}
 	}
 
-	err := r.routes[method].insert(pattern, pattern)
+	err := r.routes[method].insert(pattern, pattern, handler)
 	if err != nil {
 		log.Printf("add %s %s error: %v", method, pattern, err)
 	}
-	key := method + "-" + pattern
-
-	// 存储处理器
-	r.handlers[key] = handler
 
 }
 
 // Match 根据传入的请求方法和真实的请求路由找到最终的函数执行链，并返回路由参数和路由参数值。
-func (r *Router) Match(method, path string) (HandlerChain, map[string]string) {
-	params := make(map[string]string)
-	// 截断查询参数
-	idx := strings.Index(path, "?")
-	if idx != -1 {
-		path = path[:idx]
-	}
-	// 查看是否有对应的方法
+func (r *Router) Match(method, path string, params map[string]string) (HandlerChain, bool) {
+	path, _, _ = strings.Cut(path, "?")
 	root, ok := r.routes[method]
 	if !ok {
-		return nil, nil
+		return nil, false
 	}
-
-	// 找节点
 	n := root.search(path, params)
 	if n == nil {
-		return nil, nil
+		return nil, false
 	}
-
-	// 获取处理器
-	key := method + "-" + n.pattern
-
-	h, ok := r.handlers[key]
-	if !ok {
-		return nil, nil
-	}
-	return h, params
+	return n.handlers, true
 }

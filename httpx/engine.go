@@ -43,7 +43,6 @@ func New() *Engine {
 func (e *Engine) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// 创建上下文
 	c := e.pool.Get().(*Ctx)
-
 	// 传入原生上下文
 	c.WithContext(request.Context())
 
@@ -56,37 +55,38 @@ func (e *Engine) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}()
 
 	// 设置协议
-	if strings.ToLower(request.Header.Get("Upgrade")) == "websocket" {
-		c.Set(core.CtxKeyProtocol, core.ProtocolWS)
-	} else if strings.Contains(request.Header.Get("Accept"), "text/event-stream") {
-		c.Set(core.CtxKeyProtocol, core.ProtocolSSE)
-	} else {
-		c.Set(core.CtxKeyProtocol, core.ProtocolHTTP)
+	upgrade := request.Header["Upgrade"]
+	accept := request.Header["Accept"]
+
+	switch {
+	case len(upgrade) > 0 && strings.ToLower(upgrade[0]) == "websocket":
+		c.requestProtocol = core.ProtocolWS
+	case len(accept) > 0 && strings.Contains(accept[0], "text/event-stream"):
+		c.requestProtocol = core.ProtocolSSE
+	default:
+		c.requestProtocol = core.ProtocolHTTP
 	}
 
+
 	// 换成包装后的writer
-	rw := core.NewResponseWriter(writer)
+	c.Writer.Reset(writer)
 
 	// 读取输入
-	c.Writer = rw
 	c.Request = request
-	c.Set(core.CtxKeyMethod, request.Method)
-	c.Set(core.CtxKeyPath, request.URL.Path)
+
+	c.requestMethod, c.requestPath = request.Method, request.URL.Path
+	c.hasRequestMeta = true
 
 	// 根据请求路径匹配业务方法
-	hs, params := e.router.Match(request.Method, request.URL.Path)
+	hs, _ := e.router.Match(request.Method, request.URL.Path, c.params)
 	if hs == nil {
 		c.Err(errors.New("can not find handler with current route"))
 		c.Render(core.Fail(core.CodeNotFound, "can not find handler with current route"))
 		return
 	}
 
-	// 记录路径参数映射表
-	for k, v := range params {
-		c.Set("param-"+k, v)
-	}
 	// 组装中间件
-	c.handlers = append(c.handlers, hs...)
+	c.handlers = hs
 
 	// 执行中间件
 	c.resetHandlers()
